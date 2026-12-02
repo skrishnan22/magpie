@@ -3,8 +3,10 @@ import { embedQuery } from "./embed";
 
 export interface SaveInfo {
   source: string;
+  source_id: string;
   saved_at: string;
   folder: string | null;
+  author: string | null;
 }
 
 export interface SearchHit {
@@ -128,7 +130,7 @@ async function savesFor(db: D1Database, documentIds: string[]): Promise<Map<stri
   if (!documentIds.length) return out;
   const { results } = await db
     .prepare(
-      `SELECT document_id, source, saved_at, folder FROM saves
+      `SELECT document_id, source, source_id, saved_at, folder, author FROM saves
         WHERE document_id IN (${documentIds.map(() => "?").join(",")}) ORDER BY saved_at DESC`,
     )
     .bind(...documentIds)

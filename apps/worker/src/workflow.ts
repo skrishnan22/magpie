@@ -8,6 +8,7 @@ import {
 import { NonRetryableError } from "cloudflare:workflows";
 import { EMBEDDING_MODEL, embedTexts } from "./embed";
 import { extractMarkdown } from "./extract";
+import { XPageSchema, normalizeXPage, renderXPost } from "./x";
 
 export interface IngestParams {
   documentId: string;
@@ -28,15 +29,40 @@ export class IngestWorkflow extends WorkflowEntrypoint<Env, IngestParams> {
 
     try {
       const doc = await step.do("load", STEP_OPTIONS, async () => {
-        const row = await env.DB.prepare("SELECT url, title, attempts FROM documents WHERE id = ?")
+        const row = await env.DB.prepare(
+          "SELECT url, title, attempts, content_kind, raw_key FROM documents WHERE id = ?",
+        )
           .bind(docId)
-          .first<{ url: string; title: string | null; attempts: number }>();
+          .first<{
+            url: string;
+            title: string | null;
+            attempts: number;
+            content_kind: "article" | "x_post";
+            raw_key: string | null;
+          }>();
         if (!row) throw new NonRetryableError(`document ${docId} not found`);
-        return row;
+        let sourceId: string | null = null;
+        if (row.content_kind === "x_post") {
+          const save = await env.DB.prepare(
+            "SELECT source_id FROM saves WHERE document_id = ? AND source = 'x' ORDER BY saved_at ASC LIMIT 1",
+          )
+            .bind(docId)
+            .first<{ source_id: string }>();
+          if (!save) throw new NonRetryableError(`x save for document ${docId} not found`);
+          sourceId = save.source_id;
+        }
+        return { ...row, sourceId };
       });
       attempt = doc.attempts + 1;
 
       const fetched = await step.do("fetch", STEP_OPTIONS, async () => {
+        if (doc.content_kind === "x_post") {
+          if (!doc.raw_key) throw new NonRetryableError(`x_post document ${docId} missing raw_key`);
+          const head = await env.BUCKET.head(doc.raw_key);
+          if (!head) throw new NonRetryableError(`archived X page ${doc.raw_key} not found`);
+          return { rawKey: doc.raw_key, contentType: "application/json", finalUrl: doc.url };
+        }
+
         const response = await fetch(doc.url, {
           headers: {
             "user-agent": "Mozilla/5.0 (compatible; Magpie/0.1)",
@@ -64,6 +90,36 @@ export class IngestWorkflow extends WorkflowEntrypoint<Env, IngestParams> {
       const extracted = await step.do("extract", { ...STEP_OPTIONS, timeout: "2 minutes" }, async () => {
         const raw = await env.BUCKET.get(fetched.rawKey);
         if (!raw) throw new Error(`missing ${fetched.rawKey}`);
+
+        if (doc.content_kind === "x_post") {
+          let parsed: ReturnType<typeof XPageSchema.parse>;
+          try {
+            parsed = XPageSchema.parse(await raw.json());
+          } catch (error) {
+            throw new NonRetryableError(
+              `invalid archived X page ${fetched.rawKey}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+          const post = normalizeXPage(parsed).find((item) => item.id === doc.sourceId);
+          if (!post) {
+            throw new NonRetryableError(`post ${doc.sourceId} not found in ${fetched.rawKey}`);
+          }
+          if (!post.text.trim()) {
+            throw new NonRetryableError(`post ${doc.sourceId} has empty body`);
+          }
+          const markdown = renderXPost(post);
+          const markdownKey = `md/${docId}.md`;
+          await env.BUCKET.put(markdownKey, markdown, {
+            httpMetadata: { contentType: "text/markdown; charset=utf-8" },
+          });
+          return {
+            markdownKey,
+            title: post.title,
+            method: "x_api",
+            chars: markdown.length,
+          };
+        }
+
         const body = await raw.arrayBuffer();
         const result = await extractMarkdown(env.AI, body, fetched.contentType, fetched.finalUrl);
         const markdownKey = `md/${docId}.md`;
@@ -123,7 +179,7 @@ export class IngestWorkflow extends WorkflowEntrypoint<Env, IngestParams> {
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`,
         )
           .bind(
-            extracted.chars < THIN_CHARS ? "thin" : "ok",
+            doc.content_kind === "x_post" ? "ok" : extracted.chars < THIN_CHARS ? "thin" : "ok",
             extracted.method,
             title,
             fetched.rawKey,

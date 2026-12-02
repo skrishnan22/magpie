@@ -74,8 +74,10 @@ describe("search", () => {
       saves: [
         {
           source: "chrome",
+          source_id: "rust",
           saved_at: "2026-10-01T00:00:00Z",
           folder: "Reading",
+          author: null,
         },
       ],
     });

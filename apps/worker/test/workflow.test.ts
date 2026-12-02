@@ -164,4 +164,141 @@ describe("IngestWorkflow", () => {
     });
     expect(fetch).toHaveBeenCalledTimes(attempts);
   });
+
+  it("ingests archived short X post without fetching linked articles and cleans stale chunks on rerun", async () => {
+    const id = "workflow-x-post";
+    const postId = "2001";
+    const rawKey = "raw/x/pages/page-1.json";
+    const savedAt = "2026-10-12T10:00:00.000Z";
+
+    const pageWithLinkedArticle = {
+      data: [
+        {
+          id: postId,
+          author_id: "u1",
+          created_at: "2026-10-11T08:00:00.000Z",
+          text: "Short tweet about SQLite locking.",
+          entities: {
+            urls: [
+              {
+                url: "https://t.co/abc",
+                expanded_url: "https://articles.test/deep-dive",
+                title: "SQLite Locking Deep Dive",
+                description: "Overview of WAL mode and busy timeouts.",
+              },
+            ],
+          },
+        },
+      ],
+      includes: {
+        users: [{ id: "u1", username: "sqlite_fan", name: "SQLite Fan" }],
+      },
+    };
+    await env.BUCKET.put(rawKey, JSON.stringify(pageWithLinkedArticle), {
+      httpMetadata: { contentType: "application/json" },
+    });
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO documents (id, canonical_url, url, content_kind, raw_key) VALUES (?, ?, ?, 'x_post', ?)",
+      ).bind(id, `https://x.com/i/status/${postId}`, `https://x.com/i/status/${postId}`, rawKey),
+      env.DB.prepare(
+        "INSERT INTO saves (id, source, source_id, document_id, saved_at, author) VALUES (?, 'x', ?, ?, ?, ?)",
+      ).bind(`x:${postId}`, postId, id, savedAt, "@sqlite_fan"),
+      env.DB.prepare(
+        "INSERT INTO chunks (id, document_id, idx, text, embedding_model) VALUES (?, ?, 5, 'stale chunk text', 'old')",
+      ).bind(`test:${id}:5`, id),
+      env.DB.prepare(
+        "INSERT INTO chunks_fts (text, title, chunk_id, document_id) VALUES ('stale chunk text', 'Old', ?, ?)",
+      ).bind(`test:${id}:5`, id),
+    ]);
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network fetch forbidden for x_post"));
+    vi.spyOn(env.AI, "run").mockImplementation(async (_model, input) => {
+      if (!("text" in input) || !Array.isArray(input.text)) throw new Error("expected embedding text");
+      return { data: input.text.map(() => Array<number>(1024).fill(0.2)) };
+    });
+    const upsert = vi.spyOn(env.VECTORS, "upsert").mockResolvedValue({ ids: [], count: 0 });
+    const remove = vi.spyOn(env.VECTORS, "deleteByIds").mockResolvedValue({ ids: [], count: 0 });
+
+    await using instance = await introspectWorkflowInstance(env.INGEST, `${id}-first`);
+    await env.INGEST.create({ id: `${id}-first`, params: { documentId: id } });
+    await instance.waitForStatus("complete");
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const doc = await env.DB.prepare(
+      "SELECT extract_status, extract_method, title, raw_key, markdown_key, content_chars, error FROM documents WHERE id = ?",
+    )
+      .bind(id)
+      .first();
+    expect(doc).toEqual({
+      extract_status: "ok",
+      extract_method: "x_api",
+      title: "@sqlite_fan: Short tweet about SQLite locking.",
+      raw_key: rawKey,
+      markdown_key: `md/${id}.md`,
+      content_chars: expect.any(Number),
+      error: null,
+    });
+
+    const md = await (await env.BUCKET.get(`md/${id}.md`))?.text();
+    expect(md).toContain("Short tweet about SQLite locking.");
+    expect(md).toContain("SQLite Locking Deep Dive");
+    expect(md).toContain("https://articles.test/deep-dive");
+    expect(md).not.toContain(savedAt);
+
+    const ftsHits = await env.DB.prepare("SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH 'locking'").all();
+    expect(ftsHits.results).toEqual([{ chunk_id: `test:${id}:0` }]);
+    const staleFts = await env.DB.prepare("SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH 'stale'").all();
+    expect(staleFts.results).toEqual([]);
+    expect(remove).toHaveBeenCalledWith([`test:${id}:5`]);
+    expect(upsert).toHaveBeenCalledWith([
+      expect.objectContaining({
+        id: `test:${id}:0`,
+        namespace: "test",
+        metadata: { document_id: id, idx: 0 },
+      }),
+    ]);
+
+    // Rerun with a shorter post: obsolete chunks stay cleaned, save stays singular and saved_at unchanged.
+    const shorterPage = {
+      data: [{ id: postId, author_id: "u1", created_at: "2026-10-11T08:00:00.000Z", text: "Updated shorter note." }],
+      includes: { users: [{ id: "u1", username: "sqlite_fan" }] },
+    };
+    await env.BUCKET.put(rawKey, JSON.stringify(shorterPage));
+    await using rerun = await introspectWorkflowInstance(env.INGEST, `${id}-rerun`);
+    await env.INGEST.create({ id: `${id}-rerun`, params: { documentId: id } });
+    await rerun.waitForStatus("complete");
+
+    const saves = await env.DB.prepare("SELECT id, saved_at FROM saves WHERE document_id = ?").bind(id).all();
+    expect(saves.results).toEqual([{ id: `x:${postId}`, saved_at: savedAt }]);
+    const chunksAfter = await env.DB.prepare("SELECT id FROM chunks WHERE document_id = ?").bind(id).all();
+    expect(chunksAfter.results).toEqual([{ id: `test:${id}:0` }]);
+  });
+
+  it("fails terminally when archived X post is missing from the page or empty", async () => {
+    const id = "workflow-x-missing";
+    const rawKey = "raw/x/pages/page-empty.json";
+    await env.BUCKET.put(rawKey, JSON.stringify({ data: [{ id: "other", text: "different post" }] }));
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO documents (id, canonical_url, url, content_kind, raw_key) VALUES (?, ?, ?, 'x_post', ?)",
+      ).bind(id, "https://x.com/i/status/4040", "https://x.com/i/status/4040", rawKey),
+      env.DB.prepare(
+        "INSERT INTO saves (id, source, source_id, document_id, saved_at) VALUES (?, 'x', '4040', ?, '2026-10-12T10:00:00Z')",
+      ).bind("x:4040", id),
+    ]);
+
+    await using instance = await introspectWorkflowInstance(env.INGEST, id);
+    await instance.modify(async (m) => {
+      await m.disableRetryDelays();
+    });
+    await env.INGEST.create({ id, params: { documentId: id } });
+    await instance.waitForStatus("errored");
+
+    const doc = await env.DB.prepare("SELECT extract_status, error FROM documents WHERE id = ?").bind(id).first();
+    expect(doc).toEqual({
+      extract_status: "failed",
+      error: expect.stringContaining("4040"),
+    });
+  });
 });
