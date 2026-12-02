@@ -4,6 +4,7 @@ import { handleIngest } from "./ingest";
 import { createServer } from "./mcp";
 
 export { IngestWorkflow } from "./workflow";
+export { XSyncWorkflow } from "./x-sync";
 
 const unauthorized = () =>
   new Response("unauthorized", { status: 401, headers: { "www-authenticate": 'Bearer realm="magpie"' } });

@@ -6,10 +6,25 @@
   // LangChain's text splitter pulls in LangSmith, which imports node:fs and node:worker_threads.
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
-  "secrets": { "required": ["INGEST_TOKEN", "MCP_TOKEN"] },
-  "workflows": [{ "name": "magpie-ingest", "binding": "INGEST", "class_name": "IngestWorkflow" }],
-  // pnpm dev overrides this to "dev"; deployed vectors use "prod".
-  "vars": { "VECTOR_NAMESPACE": "prod" },
+  "secrets": {
+    "required": [
+      "INGEST_TOKEN",
+      "MCP_TOKEN",
+      "X_CONSUMER_KEY",
+      "X_CONSUMER_SECRET",
+      "X_ACCESS_TOKEN",
+      "X_ACCESS_TOKEN_SECRET"
+    ]
+  },
+  "workflows": [
+    { "name": "magpie-ingest", "binding": "INGEST", "class_name": "IngestWorkflow" },
+    { "name": "magpie-x-sync", "binding": "X_SYNC", "class_name": "XSyncWorkflow" }
+  ],
+  // pnpm dev overrides VECTOR_NAMESPACE to "dev"; deployed vectors use "prod".
+  "vars": {
+    "VECTOR_NAMESPACE": "prod",
+    "X_READS_PER_DAY": "1000"
+  },
   "ai": { "binding": "AI", "remote": true },
   "d1_databases": [
     {
