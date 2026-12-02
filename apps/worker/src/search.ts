@@ -29,6 +29,17 @@ export interface DocumentView {
   truncated: boolean;
 }
 
+export interface RecentSave {
+  document_id: string;
+  source: string;
+  source_id: string;
+  saved_at: string;
+  title: string | null;
+  url: string;
+  author: string | null;
+  extract_status: string;
+}
+
 const MAX_DOCUMENT_CHARS = 40_000;
 
 export async function ftsSearch(db: D1Database, query: string, limit: number): Promise<string[]> {
@@ -123,6 +134,31 @@ export async function getDocument(env: Env, id: string): Promise<DocumentView | 
     markdown: markdown?.slice(0, MAX_DOCUMENT_CHARS) ?? null,
     truncated: (markdown?.length ?? 0) > MAX_DOCUMENT_CHARS,
   };
+}
+
+export async function recentSaves(
+  env: Env,
+  input: { source?: "chrome" | "x"; limit: number },
+): Promise<RecentSave[]> {
+  const query = input.source
+    ? env.DB.prepare(
+        `SELECT s.document_id, s.source, s.source_id, s.saved_at,
+                COALESCE(d.title, s.title) AS title, d.url, s.author, d.extract_status
+           FROM saves s JOIN documents d ON d.id = s.document_id
+          WHERE s.source = ?
+          ORDER BY s.saved_at DESC, s.id DESC
+          LIMIT ?`,
+      ).bind(input.source, input.limit)
+    : env.DB.prepare(
+        `SELECT s.document_id, s.source, s.source_id, s.saved_at,
+                COALESCE(d.title, s.title) AS title, d.url, s.author, d.extract_status
+           FROM saves s JOIN documents d ON d.id = s.document_id
+          ORDER BY s.saved_at DESC, s.id DESC
+          LIMIT ?`,
+      ).bind(input.limit);
+
+  const { results } = await query.all<RecentSave>();
+  return results;
 }
 
 async function savesFor(db: D1Database, documentIds: string[]): Promise<Map<string, SaveInfo[]>> {

@@ -147,7 +147,12 @@ describe("MCP transport", () => {
     });
     expect(initialized.result.serverInfo.name).toBe("magpie");
     const listed = await rpc("tools/list");
-    expect(listed.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(["get_document", "search"]);
+    expect(listed.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([
+      "get_document",
+      "recent_saves",
+      "search",
+      "sync_now",
+    ]);
     mockRetrieval(["test:rust:0"]);
     const searched = await rpc("tools/call", {
       name: "search",
@@ -172,6 +177,84 @@ describe("MCP transport", () => {
         name: "search",
         arguments: args,
       });
+      expect(invalid.error ?? invalid.result?.isError).toBeTruthy();
+    }
+  });
+
+  it("lists recent saves filtered by source in saved_at DESC order and validates limits", async () => {
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO documents (id, canonical_url, url, title, content_kind, extract_status) VALUES ('xdoc1', 'https://x.com/i/status/1', 'https://x.com/i/status/1', '@alice: First post', 'x_post', 'ok')",
+      ),
+      env.DB.prepare(
+        "INSERT INTO saves (id, source, source_id, document_id, saved_at, author) VALUES ('x:1', 'x', '1', 'xdoc1', '2026-10-15T12:00:00Z', '@alice')",
+      ),
+      env.DB.prepare(
+        "INSERT INTO documents (id, canonical_url, url, title, content_kind, extract_status) VALUES ('xdoc2', 'https://x.com/i/status/2', 'https://x.com/i/status/2', '@bob: Second post', 'x_post', 'pending')",
+      ),
+      env.DB.prepare(
+        "INSERT INTO saves (id, source, source_id, document_id, saved_at, author) VALUES ('x:2', 'x', '2', 'xdoc2', '2026-10-15T12:00:00Z', '@bob')",
+      ),
+    ]);
+
+    const xOnly = await rpc("tools/call", {
+      name: "recent_saves",
+      arguments: { source: "x", limit: 10 },
+    });
+    const xSaves = JSON.parse(xOnly.result.content[0].text);
+    expect(xSaves).toEqual([
+      {
+        document_id: "xdoc2",
+        source: "x",
+        source_id: "2",
+        saved_at: "2026-10-15T12:00:00Z",
+        title: "@bob: Second post",
+        url: "https://x.com/i/status/2",
+        author: "@bob",
+        extract_status: "pending",
+      },
+      {
+        document_id: "xdoc1",
+        source: "x",
+        source_id: "1",
+        saved_at: "2026-10-15T12:00:00Z",
+        title: "@alice: First post",
+        url: "https://x.com/i/status/1",
+        author: "@alice",
+        extract_status: "ok",
+      },
+    ]);
+
+    for (const args of [{ limit: 0 }, { limit: 51 }, { source: "invalid" }]) {
+      const invalid = await rpc("tools/call", { name: "recent_saves", arguments: args });
+      expect(invalid.error ?? invalid.result?.isError).toBeTruthy();
+    }
+  });
+
+  it("invokes sync_now, validates max_items, and reuses one active run across concurrent requests", async () => {
+    await env.DB.prepare("UPDATE x_sync_state SET active_run_id = NULL WHERE id = 1").run();
+    const createSpy = vi.spyOn(env.X_SYNC, "create").mockResolvedValue({
+      id: "mock-run",
+      status: async () => ({ status: "running" }),
+    } as never);
+    vi.spyOn(env.X_SYNC, "get").mockResolvedValue({
+      id: "mock-run",
+      status: async () => ({ status: "running" }),
+    } as never);
+
+    const [r1, r2] = await Promise.all([
+      rpc("tools/call", { name: "sync_now", arguments: { max_items: 10 } }),
+      rpc("tools/call", { name: "sync_now", arguments: { max_items: 10 } }),
+    ]);
+    const p1 = JSON.parse(r1.result.content[0].text);
+    const p2 = JSON.parse(r2.result.content[0].text);
+    expect(p1.run_id).toBe(p2.run_id);
+    expect([p1.reused, p2.reused].sort()).toEqual([false, true]);
+    expect(p1.note).toMatch(/asynchronously/i);
+    expect(createSpy).toHaveBeenCalledTimes(1);
+
+    for (const args of [{ max_items: 0 }, { max_items: 801 }]) {
+      const invalid = await rpc("tools/call", { name: "sync_now", arguments: args });
       expect(invalid.error ?? invalid.result?.isError).toBeTruthy();
     }
   });
