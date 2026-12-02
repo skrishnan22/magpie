@@ -1,0 +1,34 @@
+{
+  "data": [
+    {
+      "id": "1004",
+      "author_id": "u4",
+      "created_at": "2026-10-07T18:20:00.000Z",
+      "text": "Truncated note_post preview...",
+      "note_post": {
+        "text": "Full body delivered via documented note_post schema field.",
+        "entities": {
+          "urls": [
+            {
+              "url": "https://t.co/doclink",
+              "expanded_url": "https://example.org/spec",
+              "title": "API Spec Notes"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "includes": {
+    "users": [
+      {
+        "id": "u4",
+        "name": "Dana Docs",
+        "username": "dana_docs"
+      }
+    ]
+  },
+  "meta": {
+    "result_count": 1
+  }
+}
