@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { getDocument, hybridSearch } from "./search";
+import { getDocument, hybridSearch, recentSaves } from "./search";
+import { startXSync } from "./x-sync";
 
 const json = (value: unknown) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value) }],
@@ -13,7 +14,7 @@ export function createServer(env: Env): McpServer {
     "search",
     {
       description:
-        "Search the user's personal knowledge base (saved Chrome bookmarks and, later, X bookmarks). " +
+        "Search the user's personal knowledge base (saved Chrome and X bookmarks). " +
         "Hybrid keyword + semantic search; returns the best-matching passage per document with its URL and when/where it was saved. " +
         "Use get_document for the full text of a hit.",
       inputSchema: {
@@ -38,6 +39,47 @@ export function createServer(env: Env): McpServer {
     async ({ id }) => {
       const doc = await getDocument(env, id);
       return doc ? json(doc) : { ...json({ error: `no document ${id}` }), isError: true };
+    },
+  );
+
+  server.registerTool(
+    "sync_now",
+    {
+      description:
+        "Trigger a bounded X bookmark sync run. Reuses an already-active sync run if one is in progress. " +
+        "Sync and downstream document ingestion run asynchronously.",
+      inputSchema: {
+        max_items: z
+          .number()
+          .int()
+          .min(1)
+          .max(800)
+          .optional()
+          .describe("Maximum new X bookmarks to request in this run (1-800, default 20)"),
+      },
+    },
+    async ({ max_items }) => {
+      const started = await startXSync(env, { maxItems: max_items ?? 20 });
+      return json({
+        ...started,
+        note: "X sync and downstream document ingestion run asynchronously; check workflow status or query recent_saves/search after completion.",
+      });
+    },
+  );
+
+  server.registerTool(
+    "recent_saves",
+    {
+      description:
+        "List recently saved bookmarks ordered by first-observed bookmark time (saved_at descending), optionally filtered by source.",
+      inputSchema: {
+        source: z.enum(["chrome", "x"]).optional().describe("Optional source filter ('chrome' or 'x')"),
+        limit: z.number().int().min(1).max(50).optional().describe("Max saves to return (1-50, default 20)"),
+      },
+    },
+    async ({ source, limit }) => {
+      const saves = await recentSaves(env, { source, limit: limit ?? 20 });
+      return json(saves);
     },
   );
 

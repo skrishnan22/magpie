@@ -3,8 +3,10 @@ import { embedQuery } from "./embed";
 
 export interface SaveInfo {
   source: string;
+  source_id: string;
   saved_at: string;
   folder: string | null;
+  author: string | null;
 }
 
 export interface SearchHit {
@@ -25,6 +27,17 @@ export interface DocumentView {
   saves: SaveInfo[];
   markdown: string | null;
   truncated: boolean;
+}
+
+export interface RecentSave {
+  document_id: string;
+  source: string;
+  source_id: string;
+  saved_at: string;
+  title: string | null;
+  url: string;
+  author: string | null;
+  extract_status: string;
 }
 
 const MAX_DOCUMENT_CHARS = 40_000;
@@ -123,12 +136,37 @@ export async function getDocument(env: Env, id: string): Promise<DocumentView | 
   };
 }
 
+export async function recentSaves(
+  env: Env,
+  input: { source?: "chrome" | "x"; limit: number },
+): Promise<RecentSave[]> {
+  const query = input.source
+    ? env.DB.prepare(
+        `SELECT s.document_id, s.source, s.source_id, s.saved_at,
+                COALESCE(d.title, s.title) AS title, d.url, s.author, d.extract_status
+           FROM saves s JOIN documents d ON d.id = s.document_id
+          WHERE s.source = ?
+          ORDER BY s.saved_at DESC, s.id DESC
+          LIMIT ?`,
+      ).bind(input.source, input.limit)
+    : env.DB.prepare(
+        `SELECT s.document_id, s.source, s.source_id, s.saved_at,
+                COALESCE(d.title, s.title) AS title, d.url, s.author, d.extract_status
+           FROM saves s JOIN documents d ON d.id = s.document_id
+          ORDER BY s.saved_at DESC, s.id DESC
+          LIMIT ?`,
+      ).bind(input.limit);
+
+  const { results } = await query.all<RecentSave>();
+  return results;
+}
+
 async function savesFor(db: D1Database, documentIds: string[]): Promise<Map<string, SaveInfo[]>> {
   const out = new Map<string, SaveInfo[]>();
   if (!documentIds.length) return out;
   const { results } = await db
     .prepare(
-      `SELECT document_id, source, saved_at, folder FROM saves
+      `SELECT document_id, source, source_id, saved_at, folder, author FROM saves
         WHERE document_id IN (${documentIds.map(() => "?").join(",")}) ORDER BY saved_at DESC`,
     )
     .bind(...documentIds)

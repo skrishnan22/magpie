@@ -1,0 +1,125 @@
+{
+  "data": [
+    {
+      "id": "1001",
+      "author_id": "u1",
+      "conversation_id": "1001",
+      "created_at": "2026-10-10T12:00:00.000Z",
+      "text": "Truncated preview of a long engineering note... https://t.co/longlink",
+      "note_tweet": {
+        "text": "Complete long-post body from the fixture explaining distributed consensus and durable workflows in detail.",
+        "entities": {
+          "urls": [
+            {
+              "start": 80,
+              "end": 103,
+              "url": "https://t.co/longlink",
+              "expanded_url": "https://example.com/articles/durable-workflows",
+              "display_url": "example.com/articles/durab..."
+            }
+          ]
+        }
+      },
+      "entities": {
+        "urls": [
+          {
+            "start": 48,
+            "end": 71,
+            "url": "https://t.co/longlink",
+            "expanded_url": "https://example.com/articles/durable-workflows",
+            "unwound_url": "https://example.com/articles/durable-workflows?ref=canonical",
+            "display_url": "example.com/articles/durab...",
+            "title": "Durable Workflows in Practice",
+            "description": "A field guide to idempotent step execution and state recovery."
+          }
+        ]
+      },
+      "public_metrics": {
+        "bookmark_count": 42,
+        "impression_count": 1200,
+        "like_count": 100,
+        "quote_count": 5,
+        "reply_count": 3,
+        "retweet_count": 12
+      }
+    },
+    {
+      "id": "1002",
+      "author_id": "u2",
+      "conversation_id": "1002",
+      "created_at": "2026-10-09T09:30:00.000Z",
+      "text": "Short post with a quoted thought and a photo.",
+      "referenced_tweets": [
+        {
+          "type": "quoted",
+          "id": "9001"
+        }
+      ],
+      "attachments": {
+        "media_keys": ["3_999"]
+      },
+      "entities": {
+        "urls": [
+          {
+            "start": 20,
+            "end": 43,
+            "url": "https://t.co/photolink",
+            "expanded_url": "https://x.com/bob/status/1002/photo/1",
+            "display_url": "pic.x.com/abc",
+            "media_key": "3_999"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1003",
+      "author_id": "u_missing",
+      "created_at": "2026-10-08T15:45:00.000Z",
+      "text": "Post with missing author expansion and missing quoted reference.",
+      "referenced_tweets": [
+        {
+          "type": "quoted",
+          "id": "9999"
+        }
+      ]
+    }
+  ],
+  "includes": {
+    "users": [
+      {
+        "id": "u1",
+        "name": "Alice Example",
+        "username": "alice_dev"
+      },
+      {
+        "id": "u2",
+        "name": "Bob Builder",
+        "username": "bob_sys"
+      },
+      {
+        "id": "u3",
+        "name": "Carol Quote",
+        "username": "carol_q"
+      }
+    ],
+    "tweets": [
+      {
+        "id": "9001",
+        "author_id": "u3",
+        "created_at": "2026-10-09T08:00:00.000Z",
+        "text": "Quoted insight about SQLite FTS5 ranking."
+      }
+    ],
+    "media": [
+      {
+        "media_key": "3_999",
+        "type": "photo",
+        "url": "https://pbs.twimg.com/media/synthetic.jpg"
+      }
+    ]
+  },
+  "meta": {
+    "result_count": 3,
+    "next_token": "cursor_page_2"
+  }
+}

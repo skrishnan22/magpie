@@ -2,8 +2,10 @@ import { createMcpHandler } from "agents/mcp/server";
 import { hasBearer } from "./auth";
 import { handleIngest } from "./ingest";
 import { createServer } from "./mcp";
+import { startXSync } from "./x-sync";
 
 export { IngestWorkflow } from "./workflow";
+export { XSyncWorkflow } from "./x-sync";
 
 const unauthorized = () =>
   new Response("unauthorized", { status: 401, headers: { "www-authenticate": 'Bearer realm="magpie"' } });
@@ -26,5 +28,9 @@ export default {
     }
 
     return new Response("not found", { status: 404 });
+  },
+
+  async scheduled(_controller, env, ctx): Promise<void> {
+    ctx.waitUntil(startXSync(env, { maxItems: 20 }));
   },
 } satisfies ExportedHandler<Env>;
