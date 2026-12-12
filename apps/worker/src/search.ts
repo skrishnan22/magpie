@@ -41,6 +41,22 @@ export interface RecentSave {
 }
 
 const MAX_DOCUMENT_CHARS = 40_000;
+// Chunks taken from each leg, whatever `limit` is, so a smaller limit returns a prefix of a larger one.
+// Far more than `limit`, because one long document can hold many of them. 100 is Vectorize's topK maximum.
+const CANDIDATES = 100;
+const D1_MAX_PARAMS = 100;
+// Enough to judge relevance, so that many results stay cheap to read. get_document has the full text.
+const PREVIEW_CHARS = 400;
+// A stored X post opens with its title and these lines, all of which other result fields already carry.
+const X_HEADER = /^(?:.*\n\n)?(?:Author: .*\n)?(?:Published: .*\n)?URL: https:\/\/x\.com\/.*\n+/;
+
+function preview(text: string): string {
+  const body = text.replace(X_HEADER, "").replace(/\s+/g, " ").trim();
+  if (body.length <= PREVIEW_CHARS) return body;
+  const cut = body.slice(0, PREVIEW_CHARS + 1);
+  const space = cut.lastIndexOf(" ");
+  return `${cut.slice(0, space > 0 ? space : PREVIEW_CHARS)}…`;
+}
 
 export async function ftsSearch(db: D1Database, query: string, limit: number): Promise<string[]> {
   const match = toFtsQuery(query);
@@ -61,28 +77,26 @@ async function vectorSearch(env: Env, query: string, limit: number): Promise<str
   return matches.map((m) => m.id);
 }
 
-export async function hybridSearch(env: Env, query: string, limit: number): Promise<SearchHit[]> {
-  const pool = Math.min(Math.max(limit * 4, 20), 50);
-  const [semantic, keyword] = await Promise.all([vectorSearch(env, query, pool), ftsSearch(env.DB, query, pool)]);
-  const fused = reciprocalRankFusion([semantic, keyword]).slice(0, 90); // D1 allows 100 bound params
+// A single leg is only for measuring what each one contributes.
+export type SearchMode = "hybrid" | "keyword" | "vector";
+
+export async function hybridSearch(
+  env: Env,
+  query: string,
+  limit: number,
+  mode: SearchMode = "hybrid",
+): Promise<SearchHit[]> {
+  const [semantic, keyword] = await Promise.all([
+    mode === "keyword" ? [] : vectorSearch(env, query, CANDIDATES),
+    mode === "vector" ? [] : ftsSearch(env.DB, query, CANDIDATES),
+  ]);
+  const fused = reciprocalRankFusion([semantic, keyword]);
   if (!fused.length) return [];
 
-  const ids = fused.map((f) => f.id);
-  const { results: rows } = await env.DB.prepare(
-    `SELECT c.id, c.document_id, c.heading, c.text, d.title, d.url
-       FROM chunks c JOIN documents d ON d.id = c.document_id
-      WHERE c.id IN (${ids.map(() => "?").join(",")})`,
-  )
-    .bind(...ids)
-    .all<{
-      id: string;
-      document_id: string;
-      heading: string | null;
-      text: string;
-      title: string | null;
-      url: string;
-    }>();
-  const byId = new Map(rows.map((r) => [r.id, r]));
+  const byId = await chunksById(
+    env.DB,
+    fused.map((f) => f.id),
+  );
 
   // One hit per document: its best-ranked chunk. Ids missing from D1 (orphan vectors) are skipped.
   const hits: SearchHit[] = [];
@@ -96,7 +110,7 @@ export async function hybridSearch(env: Env, query: string, limit: number): Prom
       title: row.title,
       url: row.url,
       heading: row.heading,
-      text: row.text,
+      text: preview(row.text),
       score: Number(score.toFixed(5)),
       saves: [],
     });
@@ -109,6 +123,33 @@ export async function hybridSearch(env: Env, query: string, limit: number): Prom
   );
   for (const hit of hits) hit.saves = saves.get(hit.document_id) ?? [];
   return hits;
+}
+
+interface ChunkRow {
+  id: string;
+  document_id: string;
+  heading: string | null;
+  text: string;
+  title: string | null;
+  url: string;
+}
+
+async function chunksById(db: D1Database, ids: string[]): Promise<Map<string, ChunkRow>> {
+  const statements = [];
+  for (let i = 0; i < ids.length; i += D1_MAX_PARAMS) {
+    const slice = ids.slice(i, i + D1_MAX_PARAMS);
+    statements.push(
+      db
+        .prepare(
+          `SELECT c.id, c.document_id, c.heading, c.text, d.title, d.url
+             FROM chunks c JOIN documents d ON d.id = c.document_id
+            WHERE c.id IN (${slice.map(() => "?").join(",")})`,
+        )
+        .bind(...slice),
+    );
+  }
+  const batches = await db.batch<ChunkRow>(statements);
+  return new Map(batches.flatMap((b) => b.results).map((r) => [r.id, r]));
 }
 
 export async function getDocument(env: Env, id: string): Promise<DocumentView | null> {

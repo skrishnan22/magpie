@@ -15,15 +15,21 @@ export function createServer(env: Env): McpServer {
     {
       description:
         "Search the user's personal knowledge base (saved Chrome and X bookmarks). " +
-        "Hybrid keyword + semantic search; returns the best-matching passage per document with its URL and when/where it was saved. " +
-        "Use get_document for the full text of a hit.",
+        "Hybrid keyword + semantic search; returns one result per document with its URL, when/where it was saved, " +
+        "and a short preview of the best-matching passage. Use get_document for the full text. " +
+        "Ordering is rough, so judge relevance yourself; some results may be unrelated. " +
+        "For everything on a topic, use limit 40 and search again with different wording.",
       inputSchema: {
         query: z.string().trim().min(1).describe("What to look for, in natural language or keywords"),
-        limit: z.number().int().min(1).max(20).optional().describe("Max documents to return (default 8)"),
+        limit: z.number().int().min(1).max(40).optional().describe("Max documents to return (default 8, max 40)"),
+        mode: z
+          .enum(["hybrid", "keyword", "vector"])
+          .optional()
+          .describe("Search quality evaluation only; leave unset"),
       },
     },
-    async ({ query, limit }) => {
-      const hits = await hybridSearch(env, query, limit ?? 8);
+    async ({ query, limit, mode }) => {
+      const hits = await hybridSearch(env, query, limit ?? 8, mode);
       return json(hits);
     },
   );
