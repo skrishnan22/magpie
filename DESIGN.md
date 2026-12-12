@@ -3,7 +3,7 @@
 Personal knowledge base: collect saves from X and Chrome, extract + embed content,
 query it from coding agents over MCP. Built on Cloudflare, within the existing $5 Workers Paid plan.
 
-Status: design complete (grilling session, 2026-10-13). Next: M0 + M1.
+Status: M0 smoke test recorded; M1 deployed and Chrome import processed. M2 implementation plan: [X bookmark sync](docs/superpowers/plans/2026-10-18-m2-x-bookmarks.md). Original decisions date to the 2026-10-13 grilling session; the M2 scope update below records the later content decision.
 
 ## Decided
 
@@ -45,6 +45,13 @@ Status: design complete (grilling session, 2026-10-13). Next: M0 + M1.
   (plain + expanded, same 10 posts, same UTC day) cost $0.01 total → only the 10 owned reads were charged.
   → Always request expansions.
 
+### M2 scope update (2026-10-18)
+- Start with full bookmarked-post text, author/date, quoted-post text when returned, and linked article titles/descriptions/URLs already present in the X response. Preserve raw API pages in R2.
+- A post is a document identified by its X post URL; its linked article URLs are metadata. Do not replace a Chrome article's content with a tweet about that article.
+- Defer fetching full linked articles and crawling threads. Valid short posts must not inherit the article-only `thin` threshold.
+- Reuse the successful M0 authentication/request work and saved responses for offline tests. The first production sample validates ingestion and retrieval with a bounded paid read, rather than repeating initial API discovery.
+- Implement resumable pagination, daily read reservations, manual sync, and recent saves before enabling scheduled sync. See the [M2 implementation plan](docs/superpowers/plans/2026-10-18-m2-x-bookmarks.md) for task boundaries and separate live rollout gates.
+
 ### Content extraction (fallback chain)
 1. Extension-captured DOM (at save time)
 2. Worker `fetch` + Readability / Workers AI `toMarkdown` (also PDFs)
@@ -70,8 +77,9 @@ v1 content types: articles, PDFs, GitHub READMEs. v2: YouTube transcripts, threa
 
 ### Architecture
 - **One Worker deployment** with multiple entrypoints:
-  `fetch` (`/mcp`, `/ingest`), `scheduled` (X sync), `IngestWorkflow` (fetch → extract → chunk → embed → upsert),
-  `McpAgent` Durable Object. Bindings: D1, R2, Vectorize, AI, BROWSER.
+  `fetch` (`/mcp`, `/ingest`) and `IngestWorkflow` (fetch → extract → chunk → embed → upsert).
+  MCP uses a stateless `createMcpHandler`; no `McpAgent` Durable Object.
+  M2 adds `scheduled` and `XSyncWorkflow`. Current storage/model bindings are D1, R2, Vectorize, and AI; BROWSER belongs to the later extraction-fallback milestone.
 - Not using: Basin Pipelines/Catalog (analytics-scale, overkill), AI Search (less control), Queues (Workflows suffices).
 
 ### Repo
@@ -102,7 +110,7 @@ TypeScript, pnpm workspaces.
 - **M1 — Skeleton e2e (Chrome only)**: Worker, D1 schema, `/ingest`, IngestWorkflow, Vectorize + FTS5,
   MCP `search` / `get_document`; backfill 186 bookmarks from local `Bookmarks` JSON.
   Done = Claude Code answers from bookmarks.
-- **M2 — X sync**: backfill, cron, token rotation, `sync_now`, `recent_saves`.
+- **M2 — X sync**: post-text/metadata backfill, cron, auth health, `sync_now`, `recent_saves`. OAuth 1.0a uses the credential approach above; no periodic token-refresh job.
 - **M3 — Chrome extension**: live `onCreated` + "Save to magpie" with DOM capture.
 - **M4 — Extraction fallbacks**: Kitesurf → Browser Run, PDFs, GitHub READMEs, budget kill-switch.
 - **M5 — Eval harness**: golden queries + chunking sweep.
