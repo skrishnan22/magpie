@@ -6,3 +6,7 @@ dist/
 *.log
 .DS_Store
 scripts/spike/out/
+
+# Private: they list your saved bookmarks.
+scripts/eval/golden.json
+scripts/eval/baseline.json
