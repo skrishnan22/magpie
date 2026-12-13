@@ -60,6 +60,75 @@ describe("search", () => {
     expect(hits).toEqual(expected);
   });
 
+  // Vectorize returns at most topK matches, so the mock must too.
+  function mockTopK(ids: string[]) {
+    vi.spyOn(env.AI, "run").mockResolvedValue({ data: [Array<number>(1024).fill(0.1)] });
+    vi.spyOn(env.VECTORS, "query").mockImplementation(async (_vector, options) => {
+      const matches = ids.slice(0, options?.topK).map((id) => ({ id, score: 0.9 }));
+      return { count: matches.length, matches };
+    });
+  }
+
+  async function addLongDocument(chunks: number): Promise<string[]> {
+    await env.DB.prepare(
+      "INSERT INTO documents (id, canonical_url, url, title, extract_status) VALUES ('long', 'https://example.com/long', 'https://example.com/long', 'long', 'ok')",
+    ).run();
+    const ids = Array.from({ length: chunks }, (_, i) => `test:long:${String(i).padStart(3, "0")}`);
+    await env.DB.batch(
+      ids.map((id, i) =>
+        env.DB.prepare(
+          "INSERT INTO chunks (id, document_id, idx, text, embedding_model) VALUES (?, 'long', ?, 'filler', 'test')",
+        ).bind(id, i),
+      ),
+    );
+    return ids;
+  }
+
+  it("still returns other documents when one long document matches many chunks", async () => {
+    mockTopK([...(await addLongDocument(95)), "test:rust:0"]);
+    const hits = await hybridSearch(env, "unfindable", 2);
+    expect(hits.map((hit) => hit.document_id)).toEqual(["long", "rust"]);
+  });
+
+  it("ranks the same regardless of how many results are asked for", async () => {
+    mockTopK(["test:garden:0", ...(await addLongDocument(25)), "test:rust:0"]);
+    const [few, many] = [await hybridSearch(env, "async", 1), await hybridSearch(env, "async", 20)];
+    expect(few[0]?.document_id).toBe(many[0]?.document_id);
+  });
+
+  it.each([
+    ["keyword", ["rust"]],
+    ["vector", ["garden"]],
+  ] as const)("searches only the %s leg when asked", async (mode, expected) => {
+    mockTopK(["test:garden:0"]);
+    const hits = await hybridSearch(env, "async", 8, mode);
+    expect(hits.map((hit) => hit.document_id)).toEqual(expected);
+  });
+
+  async function replaceRustPassage(text: string) {
+    await env.DB.prepare("UPDATE chunks SET text = ? WHERE id = 'test:rust:0'").bind(text).run();
+    mockTopK(["test:rust:0"]);
+    return (await hybridSearch(env, "unfindable", 1))[0]!.text;
+  }
+
+  it("previews a long passage, cut between words", async () => {
+    const text = await replaceRustPassage("futures ".repeat(200));
+    expect(text.length).toBeLessThanOrEqual(401);
+    expect(text).toMatch(/^(futures )+futures…$/);
+  });
+
+  it("drops the header of a stored X post, which repeats other result fields", async () => {
+    const text = await replaceRustPassage(
+      "@alice: Ship it\n\nAuthor: @alice\nPublished: 2026-10-01T00:00:00.000Z\nURL: https://x.com/i/status/1\n\nShip it today.\n\n## Links\n- [Post](https://example.com/a)",
+    );
+    expect(text).toBe("Ship it today. ## Links - [Post](https://example.com/a)");
+  });
+
+  it("keeps the opening of an article that merely mentions a URL", async () => {
+    const text = await replaceRustPassage("Intro.\n\nURL: https://example.com/spec\n\nDetails.");
+    expect(text).toBe("Intro. URL: https://example.com/spec Details.");
+  });
+
   it("fuses both rankings, skips orphan vectors, and returns one passage per document with save history", async () => {
     await env.DB.prepare(
       "INSERT INTO chunks (id, document_id, idx, text, embedding_model) VALUES ('test:rust:1', 'rust', 1, 'Another passage', 'test')",
@@ -83,7 +152,7 @@ describe("search", () => {
     });
     expect(vectors).toHaveBeenCalledWith(Array(1024).fill(0.1), {
       namespace: "test",
-      topK: 20,
+      topK: 100,
     });
     const limited = await hybridSearch(env, "async", 1);
     expect(limited.map((hit) => hit.document_id)).toEqual(["rust"]);
@@ -172,7 +241,10 @@ describe("MCP transport", () => {
       arguments: { id: "unknown" },
     });
     expect(missing.result.isError).toBe(true);
-    for (const args of [{ query: "async", limit: 0 }, { query: "async", limit: 21 }, { query: "  " }]) {
+    mockRetrieval(["test:rust:0"]);
+    const widest = await rpc("tools/call", { name: "search", arguments: { query: "async", limit: 40 } });
+    expect(widest.result.isError).toBeFalsy();
+    for (const args of [{ query: "async", limit: 0 }, { query: "async", limit: 41 }, { query: "  " }]) {
       const invalid = await rpc("tools/call", {
         name: "search",
         arguments: args,
