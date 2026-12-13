@@ -16,16 +16,16 @@ Status: M0 smoke test recorded; M1 deployed and Chrome import processed. M2 impl
 
 ### Budget
 - Ceiling: existing $5/mo Workers Paid. Expected usage stays within included allowances.
-- Corpus size: ~186 Chrome bookmarks + up to ~800 X bookmarks (~1k items).
+- Corpus size: ~186 Chrome bookmarks + ~6.4k X bookmarks (the M2 backfill).
 - Guardrails: daily budget counter in D1 (browser ms, AI neurons, X reads) with self-kill-switch;
   bounded retries + dead-letter state; CF billing notifications on; **X auto-recharge OFF**.
 
 ### Sources
 - **X bookmarks**: `GET /2/users/{id}/bookmarks`, owned read @ $0.001/resource.
-  - One-time backfill (~800 cap, ~$0.80), then cron at **01:00 and 13:00 UTC**
+  - One-time backfill (6,402 posts, no 800 cap observed), then cron at **01:00 and 13:00 UTC**
     (same UTC day → dedup), `max_results=20`, stop at first known id.
   - Request `tweet.fields=note_tweet` for long posts.
-  - Always request expansions (verified free in M0).
+  - Expansions are billed (see below): request authors and referenced posts, not media.
   - Threads: v2 (search by `conversation_id` is 7-day-only / $0.005 per post; or extension DOM capture).
 - **Chrome bookmarks**: MV3 extension — `getTree()` backfill + `onCreated` live sync;
   later a "Save to KB" button for pages without bookmarking.
@@ -41,9 +41,11 @@ Status: M0 smoke test recorded; M1 deployed and Chrome import processed. M2 impl
 - Results ordered by **bookmark time** (newest first), not post time. No `bookmarked_at` returned →
   `saved_at` = first time we see it. "Stop at first known id" works.
 - `note_tweet` returns full long-post text. `entities.urls[].expanded_url` already resolves t.co.
-- Expansions (`author_id,referenced_tweets.id,attachments.media_keys`) are **not billed**: two calls
-  (plain + expanded, same 10 posts, same UTC day) cost $0.01 total → only the 10 owned reads were charged.
-  → Always request expansions.
+- Expansions **are billed**: each returned author, referenced post and media item is a resource at
+  $0.001. For 710 bookmarks the console showed ~1,880 billable events, matching the 1,882 resources
+  in the responses. The M0 test concluded otherwise, possibly from a console that had not caught up.
+  → Request authors and referenced posts. Skip media, which sync does not store.
+  `X_READS_PER_DAY` counts bookmarks only, so it understates spend.
 
 ### M2 scope update (2026-10-18)
 - Start with full bookmarked-post text, author/date, quoted-post text when returned, and linked article titles/descriptions/URLs already present in the X response. Preserve raw API pages in R2.
@@ -117,4 +119,4 @@ TypeScript, pnpm workspaces.
 - Later: images, YouTube, threads, OAuth.
 
 ## Open questions
-- X ~800 bookmark cap: verify during M2 backfill.
+- 5 X documents failed extraction in the M2 backfill: not yet investigated.
