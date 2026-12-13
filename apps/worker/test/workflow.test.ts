@@ -240,6 +240,14 @@ describe("IngestWorkflow", () => {
       error: null,
     });
 
+    // The workflow records the post's date, and the backfill reads the same one back from a really chunked post.
+    const published = () =>
+      env.DB.prepare("SELECT published_at FROM documents WHERE id = ?").bind(id).first("published_at");
+    expect(await published()).toBe("2026-10-11T08:00:00.000Z");
+    await env.DB.prepare("UPDATE documents SET published_at = NULL WHERE id = ?").bind(id).run();
+    await env.DB.prepare(env.TEST_MIGRATIONS.find((m) => m.name.startsWith("0005"))!.queries.at(-1)!).run();
+    expect(await published()).toBe("2026-10-11T08:00:00.000Z");
+
     const md = await (await env.BUCKET.get(`md/${id}.md`))?.text();
     expect(md).toContain("Short tweet about SQLite locking.");
     expect(md).toContain("SQLite Locking Deep Dive");
