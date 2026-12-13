@@ -117,6 +117,7 @@ export class IngestWorkflow extends WorkflowEntrypoint<Env, IngestParams> {
             title: post.title,
             method: "x_api",
             chars: markdown.length,
+            publishedAt: post.publishedAt,
           };
         }
 
@@ -131,6 +132,7 @@ export class IngestWorkflow extends WorkflowEntrypoint<Env, IngestParams> {
           title: result.title,
           method: result.method,
           chars: result.markdown.length,
+          publishedAt: null,
         };
       });
       const title = extracted.title ?? doc.title ?? doc.url;
@@ -175,7 +177,7 @@ export class IngestWorkflow extends WorkflowEntrypoint<Env, IngestParams> {
       await step.do("finalize", STEP_OPTIONS, async () => {
         await env.DB.prepare(
           `UPDATE documents SET extract_status = ?, extract_method = ?, title = ?, raw_key = ?, markdown_key = ?,
-             content_chars = ?, embedding_model = ?, error = NULL, attempts = MAX(attempts, ?),
+             content_chars = ?, embedding_model = ?, published_at = ?, error = NULL, attempts = MAX(attempts, ?),
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`,
         )
           .bind(
@@ -186,6 +188,7 @@ export class IngestWorkflow extends WorkflowEntrypoint<Env, IngestParams> {
             extracted.markdownKey,
             extracted.chars,
             EMBEDDING_MODEL,
+            extracted.publishedAt ?? null,
             attempt,
             docId,
           )

@@ -18,7 +18,7 @@ export function reciprocalRankFusion(rankings: string[][], k = 60): Fused[] {
 }
 
 // Every term is quoted, so user input can never be parsed as FTS5 operators or column filters.
-export function toFtsQuery(query: string): string | null {
+export function toFtsQuery(query: string, operator: "OR" | "AND" = "OR"): string | null {
   const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])];
-  return terms.length ? terms.map((t) => `"${t}"`).join(" OR ") : null;
+  return terms.length ? terms.map((t) => `"${t}"`).join(` ${operator} `) : null;
 }

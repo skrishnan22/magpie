@@ -158,6 +158,79 @@ describe("search", () => {
     expect(limited.map((hit) => hit.document_id)).toEqual(["rust"]);
   });
 
+  it("reads a long document in parts that join back exactly, breaking at lines and never inside a character", async () => {
+    for (const body of [`${"line of text\n".repeat(8_000)}end`, `x${"\u{1F426}".repeat(45_000)}`]) {
+      await env.BUCKET.put("md/rust.md", body);
+      const parts: string[] = [];
+      let offset: number | null = 0;
+      while (offset !== null) {
+        const doc: Awaited<ReturnType<typeof getDocument>> = await getDocument(env, "rust", offset);
+        parts.push(doc!.markdown!);
+        offset = doc!.next_offset;
+      }
+      expect(parts.join("")).toBe(body);
+      expect(parts.length).toBeGreaterThan(1);
+      for (const piece of parts.slice(0, -1)) expect(piece).toMatch(body.includes("\n") ? /\n$/ : /\u{1F426}$/u);
+    }
+  });
+
+  it("gives copies of one page a single hit that lists the other URLs and all saves", async () => {
+    await env.DB.prepare("UPDATE chunks SET text = 'Same handbook'").run();
+    mockTopK(["test:rust:0", "test:garden:0"]);
+    for (const limit of [1, 8]) {
+      const hits = await hybridSearch(env, "unfindable", limit);
+      expect(hits).toHaveLength(1);
+      expect(hits[0]).toMatchObject({ document_id: "rust", also_at: ["https://example.com/garden"] });
+      expect(hits[0]!.saves.map((save) => save.source_id)).toEqual(["rust", "garden"]);
+    }
+  });
+
+  it("calls an X save's date the first sync, and reports when the post was written", async () => {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE saves SET source = 'x' WHERE document_id = 'rust'"),
+      env.DB.prepare("UPDATE documents SET published_at = '2026-09-01T00:00:00.000Z' WHERE id = 'rust'"),
+    ]);
+    mockTopK(["test:rust:0"]);
+    const [hit] = await hybridSearch(env, "unfindable", 1);
+    expect(hit?.published_at).toBe("2026-09-01T00:00:00.000Z");
+    expect(hit?.saves[0]).toMatchObject({ first_synced_at: "2026-10-01T00:00:00Z" });
+    expect(hit?.saves[0]).not.toHaveProperty("saved_at");
+  });
+
+  it("fills published_at for X posts indexed before the column existed", async () => {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE documents SET content_kind = 'x_post' WHERE id = 'rust'"),
+      env.DB.prepare("UPDATE chunks SET text = ? WHERE id = 'test:rust:0'").bind(
+        "@a: Hi\n\nAuthor: @a\nPublished: 2026-09-01T00:00:00.000Z\nURL: https://x.com/i/status/1\n\nHi",
+      ),
+    ]);
+    const migration = env.TEST_MIGRATIONS.find((m) => m.name.startsWith("0005"))!;
+    await env.DB.prepare(migration.queries.at(-1)!).run();
+    const { results } = await env.DB.prepare("SELECT id, published_at FROM documents ORDER BY id").all();
+    expect(results).toEqual([
+      { id: "garden", published_at: null },
+      { id: "rust", published_at: "2026-09-01T00:00:00.000Z" },
+    ]);
+  });
+
+  it("drops weak matches unless a passage has every word of the query", async () => {
+    mockTopK([]);
+    vi.mocked(env.VECTORS.query).mockResolvedValue({
+      count: 2,
+      matches: [
+        { id: "test:rust:0", score: 0.41 },
+        { id: "test:garden:0", score: 0.39 },
+      ],
+    });
+    const found = async (query: string, mode?: "vector" | "keyword") =>
+      (await hybridSearch(env, query, 8, mode)).map((hit) => hit.document_id).sort();
+    expect(await found("unfindable")).toEqual(["rust"]);
+    expect(await found("gardening balconies")).toEqual(["garden", "rust"]);
+    expect(await found("gardening unfindable")).toEqual(["rust"]);
+    expect(await found("gardening balconies", "vector")).toEqual(["rust"]);
+    expect(await found("gardening unfindable", "keyword")).toEqual(["garden"]);
+  });
+
   it("returns no documents when neither retriever has a stored match", async () => {
     mockRetrieval(["test:missing:0"]);
     const hits = await hybridSearch(env, "unfindable", 8);
@@ -175,7 +248,9 @@ describe("search", () => {
     await env.BUCKET.put("md/rust.md", "x".repeat(40_001));
     const long = await getDocument(env, "rust");
     expect(long?.markdown).toHaveLength(40_000);
-    expect(long?.truncated).toBe(true);
+    expect(long).toMatchObject({ truncated: true, total_chars: 40_001, next_offset: 40_000 });
+    const rest = await getDocument(env, "rust", 40_000);
+    expect(rest).toMatchObject({ markdown: "x", truncated: false, next_offset: null });
     await env.BUCKET.delete("md/rust.md");
     const missingBody = await getDocument(env, "rust");
     expect(missingBody).toMatchObject({ markdown: null, truncated: false });
@@ -279,7 +354,7 @@ describe("MCP transport", () => {
         document_id: "xdoc2",
         source: "x",
         source_id: "2",
-        saved_at: "2026-10-15T12:00:00Z",
+        first_synced_at: "2026-10-15T12:00:00Z",
         title: "@bob: Second post",
         url: "https://x.com/i/status/2",
         author: "@bob",
@@ -289,7 +364,7 @@ describe("MCP transport", () => {
         document_id: "xdoc1",
         source: "x",
         source_id: "1",
-        saved_at: "2026-10-15T12:00:00Z",
+        first_synced_at: "2026-10-15T12:00:00Z",
         title: "@alice: First post",
         url: "https://x.com/i/status/1",
         author: "@alice",
