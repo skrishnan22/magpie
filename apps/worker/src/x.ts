@@ -273,9 +273,8 @@ export function signXRequest(input: {
 
 const BOOKMARK_TWEET_FIELDS =
   "created_at,author_id,conversation_id,entities,note_tweet,public_metrics,attachments";
-const BOOKMARK_EXPANSIONS = "author_id,referenced_tweets.id,attachments.media_keys";
+const BOOKMARK_EXPANSIONS = "author_id,referenced_tweets.id";
 const BOOKMARK_USER_FIELDS = "username,name";
-const BOOKMARK_MEDIA_FIELDS = "type,url,preview_image_url,alt_text";
 
 function parseRateLimitResetMs(headers: Headers): number | null {
   const reset = headers.get("x-rate-limit-reset");
@@ -300,7 +299,6 @@ export async function fetchXPage(input: {
   url.searchParams.set("tweet.fields", BOOKMARK_TWEET_FIELDS);
   url.searchParams.set("expansions", BOOKMARK_EXPANSIONS);
   url.searchParams.set("user.fields", BOOKMARK_USER_FIELDS);
-  url.searchParams.set("media.fields", BOOKMARK_MEDIA_FIELDS);
   if (input.cursor) {
     url.searchParams.set("pagination_token", input.cursor);
   }
